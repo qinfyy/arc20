@@ -20,6 +20,11 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="arc.cpp" />
+    <ClCompile Include="arc_pack.cpp" />
+    <ClCompile Include="arc_unpack.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="arc.h" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>18.0</VCProjectVersion>
