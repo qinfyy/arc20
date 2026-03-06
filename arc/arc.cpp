@@ -2,134 +2,118 @@
 #include <fstream>
 #include <vector>
 #include <string>
-#include <sstream>
-#include <iomanip>
 #include <stdexcept>
 #include <memory>
 #include <algorithm>
+#include <windows.h>
 
-// Helper function to read binary data
-template <typename T>
-T readValue(std::ifstream& file) {
-    T value;
-    file.read(reinterpret_cast<char*>(&value), sizeof(T));
+uint32_t ReadU32LittleEndian(std::istream& file) {
+    uint32_t value;
+    file.read(reinterpret_cast<char*>(&value), sizeof(value));
     return value;
 }
 
-// Helper function to read string data with a fixed length
-std::string readString(std::ifstream& file, size_t length) {
+uint16_t ReadU16LittleEndian(std::istream& file) {
+    uint16_t value;
+    file.read(reinterpret_cast<char*>(&value), sizeof(value));
+    return value;
+}
+
+std::string readString(std::istream& file, size_t length) {
     std::vector<char> buffer(length);
     file.read(buffer.data(), length);
     return std::string(buffer.begin(), buffer.end());
 }
 
-// ARC20解包器主类
-class Arc20Extractor {
-public:
-    Arc20Extractor(const std::string& filename) : filename_(filename) {
-        file_.open(filename, std::ios::binary);
-        if (!file_.is_open()) {
-            throw std::runtime_error("Failed to open file: " + filename_);
-        }
+// Function to parse ARC20 file header
+void parseHeader(std::ifstream& file, uint32_t* fileCount) {
+    // Read "BURIKO ARC20"
+    std::string magic = readString(file, 12);
+    if (magic != "BURIKO ARC20") {
+        throw std::runtime_error("Invalid ARC20 header.");
     }
 
-    ~Arc20Extractor() {
-        if (file_.is_open()) {
-            file_.close();
-        }
+    // Get the file count
+    *fileCount = ReadU32LittleEndian(file);
+}
+
+// Function to parse the index section of the ARC20 file
+void parseIndex(std::ifstream& file, uint32_t fileCount, std::vector<std::string>& filenames,
+    std::vector<uint32_t>& fileOffsets, std::vector<uint32_t>& fileSizes) {
+    uint32_t indexSize = 0x80 * fileCount;
+    uint32_t baseOffset = 0x10 + indexSize;
+
+    for (uint32_t i = 0; i < fileCount; ++i) {
+        std::string filename = readString(file, 0x60); // File name
+        filenames.push_back(filename);
+
+        fileOffsets.push_back(baseOffset + ReadU32LittleEndian(file));
+        fileSizes.push_back(ReadU32LittleEndian(file));
+
+        file.seekg(0x80 - 0x60 - 0x08, std::ios::cur); // Skip the unused part
+    }
+}
+
+// Function to save the extracted file to disk
+void saveFile(const std::string& outputPath, const std::string& filename, const std::vector<char>& data) {
+    std::string fullPath = outputPath + "\\" + filename;
+    HANDLE hFile = CreateFileA(fullPath.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+
+    if (hFile == INVALID_HANDLE_VALUE) {
+        throw std::runtime_error("Failed to create output file: " + fullPath);
     }
 
-    // 解包函数
-    void extract() {
-        // 解析文件头
-        parseHeader();
-        // 解析索引
-        parseIndex();
-        // 提取每个文件
-        extractFiles();
+    DWORD written = 0;
+    BOOL result = WriteFile(hFile, data.data(), (DWORD)data.size(), &written, NULL);
+    CloseHandle(hFile);
+    if (!result || written != data.size()) {
+        throw std::runtime_error("Failed to write file: " + fullPath);
     }
+}
 
-private:
-    std::ifstream file_;
-    std::string filename_;
-    uint32_t fileCount_;
-    std::vector<std::string> filenames_;
-    std::vector<uint32_t> fileOffsets_;
-    std::vector<uint32_t> fileSizes_;
+// Function to extract each file from the ARC20 archive
+void extractFiles(std::ifstream& file, const std::vector<std::string>& filenames, const std::vector<uint32_t>& fileOffsets, const std::vector<uint32_t>& fileSizes, const std::string& outputPath) {
+    for (size_t i = 0; i < filenames.size(); ++i) {
+        std::string fileName = filenames[i];
+        uint32_t offset = fileOffsets[i];
+        uint32_t size = fileSizes[i];
 
-    // 解析文件头
-    void parseHeader() {
-        // 读取前16字节
-        uint32_t signature = readValue<uint32_t>(file_);
-        if (signature != 0x49525542) { // "BURI" signature
-            throw std::runtime_error("Invalid signature in ARC20 file.");
-        }
+        std::cout << "Extracting: " << fileName << " (" << size << " bytes)\n";
 
-        // 读取“KO ARC20”
-        std::string header = readString(file_, 8);
-        if (header != "KO ARC20") {
-            throw std::runtime_error("Invalid ARC20 header.");
-        }
+        // Seek to the file's starting position
+        file.seekg(offset, std::ios::beg);
+        std::vector<char> buffer(size);
+        file.read(buffer.data(), size);
 
-        // 获取文件计数
-        fileCount_ = readValue<uint32_t>(file_);
+        // Save the extracted file
+        saveFile(outputPath, fileName, buffer);
     }
+}
 
-    // 解析文件索引
-    void parseIndex() {
-        // 索引部分的大小
-        uint32_t indexSize = 0x80 * fileCount_;
-        uint32_t baseOffset = 0x10 + indexSize;
-
-        for (uint32_t i = 0; i < fileCount_; ++i) {
-            std::string filename = readString(file_, 0x60); // 文件名
-            filenames_.push_back(filename);
-
-            fileOffsets_.push_back(baseOffset + readValue<uint32_t>(file_));
-            fileSizes_.push_back(readValue<uint32_t>(file_));
-
-            file_.seekg(0x80 - 0x60 - 0x08, std::ios::cur); // 跳过未使用的部分
-        }
-    }
-
-    // 解压每个文件
-    void extractFiles() {
-        for (size_t i = 0; i < filenames_.size(); ++i) {
-            std::string fileName = filenames_[i];
-            uint32_t offset = fileOffsets_[i];
-            uint32_t size = fileSizes_[i];
-
-            std::cout << "Extracting: " << fileName << " (" << size << " bytes)\n";
-
-            // 跳到文件开始位置
-            file_.seekg(offset, std::ios::beg);
-            std::vector<char> buffer(size);
-            file_.read(buffer.data(), size);
-
-            // 保存文件
-            saveFile(fileName, buffer);
-        }
-    }
-
-    // 保存提取的文件
-    void saveFile(const std::string& filename, const std::vector<char>& data) {
-        std::ofstream outFile(filename, std::ios::binary);
-        if (!outFile.is_open()) {
-            throw std::runtime_error("Failed to create output file: " + filename);
-        }
-
-        outFile.write(data.data(), data.size());
-        outFile.close();
-    }
-};
-
-// 主程序
 int main() {
     try {
-        std::string archiveFile = "D:\\Games\\GalGames\\苍之彼方的四重奏\\data05000.arc"; // ARC20 文件路径
-        Arc20Extractor extractor(archiveFile);
-        extractor.extract();
+        std::string archiveFile = "D:\\Project\\pyarc\\system.arc"; // ARC20 file path
+        std::string outputPath = "D:\\Project\\pyarc\\outout"; // ARC20 file path
+        std::ifstream file(archiveFile, std::ios::binary);
+        if (!file.is_open()) {
+            throw std::runtime_error("Failed to open file: " + archiveFile);
+        }
+
+        uint32_t fileCount;
+        parseHeader(file, &fileCount);
+
+        std::vector<std::string> filenames;
+        std::vector<uint32_t> fileOffsets;
+        std::vector<uint32_t> fileSizes;
+
+        parseIndex(file, fileCount, filenames, fileOffsets, fileSizes);
+
+        // Extract each file
+        extractFiles(file, filenames, fileOffsets, fileSizes, outputPath);
+
         std::cout << "Extraction completed!" << std::endl;
+
+        file.close();
     }
     catch (const std::exception& ex) {
         std::cerr << "Error: " << ex.what() << std::endl;
